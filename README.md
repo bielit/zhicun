@@ -7,7 +7,7 @@
 **在电脑或手机上保存网页视频、下载直链与磁力资源、转换音视频格式。两端都能独立运行。**
 
 [![支持平台](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android%2013%2B%20arm64-2563eb?style=flat-square)](#-快速上手)
-[![正式版](https://img.shields.io/badge/Version-v1.0.1-4f8cff?style=flat-square)](https://github.com/bielit/zhicun/releases/latest)
+[![正式版](https://img.shields.io/badge/Version-v1.0.2-4f8cff?style=flat-square)](https://github.com/bielit/zhicun/releases/latest)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg?style=flat-square)](LICENSE)
 
 </div>

@@ -48,11 +48,17 @@ class RuntimeInstaller(private val context: Context, private val proxies: ProxyR
             }
             installed = version
             return version
+        } catch (e: LinkageError) {
+            // Class initialization and native loading failures bypass catch (Exception).
+            throw installFailure(e)
         } catch (e: Exception) {
-            throw WorkshopException("手机的解析工具没能准备好，请检查剩余空间或重新安装应用。", "ENGINE",
-                Diagnostic.fromFailure("ipc", e, "安装应用内 Python 与媒体工具"), e)
+            throw installFailure(e)
         }
     }
+
+    private fun installFailure(error: Throwable) =
+        WorkshopException("手机的解析工具没能准备好，请检查剩余空间或重新安装应用。", "ENGINE",
+            Diagnostic.fromFailure("ipc", error, "安装应用内 Python 与媒体工具"), error)
 
     private fun copyAssets(path: String, file: File) {
         val entries = context.assets.list(path).orEmpty()

@@ -36,6 +36,49 @@ function Add-Check([string]$Name, [bool]$Passed, [string]$Detail = '') {
     $checks.Add([pscustomobject]@{ name = $Name; passed = $Passed; detail = $Detail })
 }
 
+function Test-ZipExtraFields($Archive) {
+    # Commons Compress 1.12 ExtraFieldUtils.register calls Class.newInstance().
+    # Check the actual post-R8 DEX, even on devices with Python already unpacked.
+    $required = @(
+        'AsiExtraField', 'X5455_ExtendedTimestamp', 'X7875_NewUnix', 'JarMarker',
+        'UnicodePathExtraField', 'UnicodeCommentExtraField', 'Zip64ExtendedInformationExtraField',
+        'X000A_NTFS', 'X0014_X509Certificates', 'X0015_CertificateIdForFile',
+        'X0016_CertificateIdForCentralDirectory', 'X0017_StrongEncryptionHeader',
+        'X0019_EncryptionRecipientCertificateList'
+    )
+    $found = @()
+    New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+    foreach ($entry in $Archive.Entries) {
+        if ($entry.FullName -cnotmatch '^classes[0-9]*\.dex$') { continue }
+        # Windows dexdump needs a standalone DEX file, not a compressed APK entry.
+        $dex = Join-Path $evidence $entry.Name
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dex)
+        $process = New-Object System.Diagnostics.Process
+        try {
+            $process.StartInfo.FileName = Join-Path $tools 'dexdump.exe'
+            $process.StartInfo.WorkingDirectory = $evidence
+            $process.StartInfo.Arguments = '-e -l xml ' + $entry.Name
+            $process.StartInfo.UseShellExecute = $false
+            $process.StartInfo.CreateNoWindow = $true
+            $process.StartInfo.RedirectStandardOutput = $true
+            $null = $process.Start()
+            $output = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            if ($process.ExitCode -ne 0) { throw "dexdump 检查 $($entry.Name) 失败。" }
+            $api = [xml]$output
+            $query = '/api/package[@name="org.apache.commons.compress.archivers.zip"]' +
+                '/class[@abstract="false" and @visibility="public"]' +
+                '[constructor[@visibility="public" and not(parameter)]]'
+            $found += @($api.SelectNodes($query) | ForEach-Object { $_.GetAttribute('name') })
+        } finally {
+            $process.Dispose()
+            Remove-Item -LiteralPath $dex
+        }
+    }
+    $missing = @($required | Where-Object { $_ -cnotin $found })
+    Add-Check '解析器解压所需的 ZIP 类及公开无参构造函数' ($missing.Count -eq 0) ($missing -join ', ')
+}
+
 function Find-ManifestElements([string]$Tree, [int]$Indent, [string]$Name) {
     $space = ' ' * $Indent
     $child = $space + '  '
@@ -135,6 +178,7 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($Apk)
         try {
+            if ($report.packageName -eq 'cn.zhicun.app') { Test-ZipExtraFields $zip }
             $zipAbis = @($zip.Entries | ForEach-Object {
                 if ($_.FullName -match '^lib/([^/]+)/[^/]+') { $Matches[1] }
             } | Sort-Object -Unique)
