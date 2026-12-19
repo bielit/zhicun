@@ -1,6 +1,7 @@
 """Only preview fields leave the worker. Signed track URLs live in the in-memory catalog."""
 import hashlib
 import io
+import json
 import os
 import re
 from collections import deque
@@ -256,11 +257,119 @@ def hls_formats(playlist, base):
     return formats
 
 
+MIYOUSHE_HOSTS = frozenset({"miyoushe.com", "www.miyoushe.com", "m.miyoushe.com", "bbs.mihoyo.com"})
+MIYOUSHE_POST_RE = re.compile(r"(?:^|/)article/([0-9]+)(?:/|$)")
+MIYOUSHE_API = "https://bbs-api.miyoushe.com/post/wapi/getPostFull?post_id={post_id}"
+MIYOUSHE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def miyoushe_post_id(url):
+    u = urlsplit(url)
+    host = (u.hostname or "").lower()
+    if host not in MIYOUSHE_HOSTS:
+        return None
+    for candidate in (u.path, u.fragment):
+        match = MIYOUSHE_POST_RE.search(candidate or "")
+        if match:
+            return match.group(1)
+    return None
+
+
+def miyoushe_info(url, post_id, net):
+    api_url = MIYOUSHE_API.format(post_id=post_id)
+    headers = {
+        "Referer": "https://www.miyoushe.com/",
+        "User-Agent": MIYOUSHE_UA,
+        "Accept": "application/json, text/plain, */*",
+    }
+    raw, _ = net.small(api_url, headers=headers)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise MediaError("EXTRACTOR") from None
+    if not isinstance(payload, dict) or payload.get("retcode") != 0:
+        raise MediaError("NO_MEDIA")
+    data = payload.get("data") or {}
+    post_wrap = data.get("post") or {}
+    post = post_wrap.get("post") or {}
+    user = post_wrap.get("user") or {}
+    vod_list = post_wrap.get("vod_list") or []
+    subject = str(post.get("subject") or "").strip() or f"米游社视频 {post_id}"
+    author = str(user.get("nickname") or "").strip() or None
+    entries = []
+    for idx, vod in enumerate(vod_list, 1):
+        if not isinstance(vod, dict):
+            continue
+        resolutions = list(vod.get("resolutions") or []) or list(vod.get("backup_resolutions") or [])
+        formats = []
+        seen_ids = set()
+        for r_idx, res in enumerate(resolutions):
+            if not isinstance(res, dict):
+                continue
+            media_url = str(res.get("url") or "").strip()
+            if not media_url.startswith(("http://", "https://")):
+                continue
+            definition = str(res.get("definition") or res.get("label") or f"v{r_idx + 1}").strip()
+            fid = definition if definition not in seen_ids else f"{definition}-{r_idx + 1}"
+            seen_ids.add(fid)
+            ext = str(res.get("format") or "mp4").strip().lower() or "mp4"
+            try:
+                size = int(res.get("size") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            try:
+                bitrate = int(res.get("bitrate") or 0)
+            except (TypeError, ValueError):
+                bitrate = 0
+            formats.append({
+                "format_id": fid,
+                "url": media_url,
+                "ext": ext,
+                "width": int(res.get("width") or 0),
+                "height": int(res.get("height") or 0),
+                "filesize": size if size > 0 else None,
+                "tbr": bitrate / 1000 if bitrate > 0 else None,
+                "vcodec": "h264",
+                "acodec": "aac",
+                "protocol": urlsplit(media_url).scheme,
+                "http_headers": {"Referer": "https://www.miyoushe.com/", "User-Agent": MIYOUSHE_UA},
+            })
+        if not formats:
+            continue
+        raw_dur = vod.get("duration")
+        try:
+            dur_sec = float(raw_dur) / 1000.0 if raw_dur and float(raw_dur) > 0 else None
+        except (TypeError, ValueError):
+            dur_sec = None
+        cover = str(vod.get("cover") or "").strip()
+        vid = str(vod.get("id") or f"miyoushe-{post_id}-{idx}")
+        title = subject if len(vod_list) == 1 else f"{subject} ({idx})"
+        entries.append({
+            "id": vid,
+            "title": title,
+            "uploader": author,
+            "duration": dur_sec,
+            "ext": formats[0]["ext"],
+            "formats": formats,
+            "thumbnails": [{"id": "cover", "url": cover}] if cover.startswith(("http://", "https://")) else [],
+            "playlist_index": idx,
+            "extractor_key": "Miyoushe",
+        })
+    if not entries:
+        raise MediaError("NO_MEDIA")
+    if len(entries) == 1:
+        return entries[0]
+    return {"id": f"miyoushe-{post_id}", "title": subject, "entries": entries}
+
+
 def extract(url, net, *, automation=False):
     logger = CaptureLogger(net)
     failures = deque(maxlen=1)
     try:
         url, index = policy.normalize(url)
+        post_id = miyoushe_post_id(url)
+        if post_id:
+            return catalog(miyoushe_info(url, post_id, net), index, automation=automation)
         if PurePosixPath(urlsplit(url).path).suffix.lower() in (
                 ".mp4",".webm",".mkv",".mp3",".m4a",".mov",".m3u8",".ts",".aac",".ogg"):
             return catalog(direct_info(url,net),index,automation=automation)

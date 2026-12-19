@@ -253,6 +253,37 @@ class Transport:
             route = None if proxy_bypass(u.hostname) else proxies.get(u.scheme, proxies.get("all"))
         return proxy_url(route) if route else None
 
+    @staticmethod
+    def _order_targets(targets):
+        seen = []
+        for item in targets:
+            if item not in seen:
+                seen.append(item)
+        v4 = [item for item in seen if ":" not in item]
+        v6 = [item for item in seen if ":" in item]
+        if v4 and v6:
+            return v4[:3] + v6[:1]
+        return seen[:4]
+
+    @classmethod
+    def _dial_direct(cls, targets, port, timeout):
+        ordered = cls._order_targets(targets)
+        deadline = time.monotonic() + max(timeout, 0.5)
+        last_error = None
+        for index, target in enumerate(ordered):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            left = len(ordered) - index
+            step = remaining if left == 1 else min(remaining, max(2.0, min(4.0, remaining / left)))
+            try:
+                sock = socket.create_connection((target, port), step)
+                sock.settimeout(timeout)
+                return sock
+            except OSError as exc:
+                last_error = exc
+        raise last_error or TimeoutError("timed out")
+
     def _connect(self, url, timeout, *, trace=None):
         u = parts(url)
         route = self.route(url)
@@ -265,10 +296,13 @@ class Transport:
         host = u.hostname
         if proxy and not self.remote and proxy_dns_name(host):
             target = host.encode("idna").decode("ascii")
+            targets = [target]
         else:
-            target = addresses(url, self.allow_loopback, allow_fake_ip=self.allow_fake_ip)[0]
+            targets = addresses(url, self.allow_loopback, allow_fake_ip=self.allow_fake_ip)
+            target = targets[0]
         port = u.port or (443 if u.scheme == "https" else 80)
-        sock = socket.create_connection((proxy.hostname,proxy.port) if proxy else (target,port),timeout)
+        sock = (socket.create_connection((proxy.hostname, proxy.port), timeout)
+                if proxy else self._dial_direct(targets, port, timeout))
         auth = {}
         try:
             if proxy:
